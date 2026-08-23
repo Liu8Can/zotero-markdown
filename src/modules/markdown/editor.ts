@@ -2,8 +2,12 @@
  * Parent-side markdown editor: mounts a chrome:// iframe that runs
  * CodeMirror 6 in a stable Web document, and bridges via postMessage.
  */
-import { getPref } from "../../utils/prefs";
 import { ensureDOMGlobals } from "../../utils/dom";
+import { getPref } from "../../utils/prefs";
+import {
+  enqueuePendingEditorCommand,
+  type PendingCommand,
+} from "./editor-command-queue";
 import {
   EDITOR_MESSAGE_SOURCE,
   EDITOR_PROTOCOL_VERSION,
@@ -75,30 +79,6 @@ export function resolveEditorTheme(win?: Window): EditorTheme {
   }
   return "light";
 }
-
-type PendingCommand = Extract<
-  ParentToEditorMessage,
-  {
-    type:
-      | "setValue"
-      | "replaceRange"
-      | "insertText"
-      | "command"
-      | "wrapSelection"
-      | "prefixLine"
-      | "revealPosition"
-      | "focus"
-      | "requestMeasure"
-      | "setTheme"
-      | "setFontSize"
-      | "setReadOnly"
-      | "setMode"
-      | "setImageAssets"
-      | "requestSnapshot"
-      | "assetResolved"
-      | "init";
-  }
->;
 
 function editorPageURL(): string {
   const ref = addon.data.config.addonRef;
@@ -224,23 +204,7 @@ export function createMarkdownEditor(
   const sendOrQueue = (message: PendingCommand) => {
     if (destroyed) return;
     if (!iframeReady) {
-      // Keep only the latest setValue / init / setTheme / setFontSize / setReadOnly / setMode
-      if (
-        message.type === "setValue" ||
-        message.type === "replaceRange" ||
-        message.type === "insertText" ||
-        message.type === "init" ||
-        message.type === "setTheme" ||
-        message.type === "setFontSize" ||
-        message.type === "setReadOnly" ||
-        message.type === "setMode" ||
-        message.type === "setImageAssets"
-      ) {
-        for (let i = pending.length - 1; i >= 0; i--) {
-          if (pending[i].type === message.type) pending.splice(i, 1);
-        }
-      }
-      pending.push(message);
+      enqueuePendingEditorCommand(pending, message);
       return;
     }
     post(message);
