@@ -51,6 +51,8 @@ import { MARKDOWN_TAB_TYPE, resolveMarkdownTabTitle } from "./tabHooks";
 import { SaveCoordinator } from "./save-coordinator";
 import { persistMarkdownContent } from "./persist";
 import {
+  clearSessionTimer,
+  clearSessionTimers,
   sessionRegistry,
   type OpenSession,
   type SessionView,
@@ -1622,8 +1624,17 @@ async function closeSession(tabID: string, opts: { flush?: boolean } = {}) {
   session.closePromise = (async () => {
     session.closeMoreMenu?.();
     session.unbindTablePicker?.();
-    if (session.autosaveTimer) {
-      session.win.clearTimeout(session.autosaveTimer);
+    const hadPendingTitleSync = clearSessionTimer(
+      session,
+      "titleSyncTimer",
+    );
+    clearSessionTimer(session, "autosaveTimer");
+    clearSessionTimer(session, "imageRefreshTimer");
+    if (hadPendingTitleSync) {
+      // Apply the pending heading → frontmatter update before requesting the
+      // final editor snapshot. postMessage ordering ensures replaceRange is
+      // handled before requestSnapshot.
+      applyTitleSync(session);
     }
 
     if (opts.flush) {
@@ -1631,6 +1642,10 @@ async function closeSession(tabID: string, opts: { flush?: boolean } = {}) {
       // the next stored-file sync, even when autosave already cleared `dirty`.
       await requestSave(session, { force: true, cleanupImages: true });
     }
+
+    // A final editor change can arrive while the forced snapshot is settling.
+    // Do not leave callbacks that can run after the editor is destroyed.
+    clearSessionTimers(session);
 
     try {
       session.unbindTheme?.();

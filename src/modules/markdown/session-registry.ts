@@ -47,6 +47,28 @@ export interface OpenSession {
   unbindTheme?: () => void;
 }
 
+export type SessionTimerKey =
+  | "autosaveTimer"
+  | "imageRefreshTimer"
+  | "titleSyncTimer";
+
+export function clearSessionTimer(
+  session: OpenSession,
+  key: SessionTimerKey,
+): boolean {
+  const timer = session[key];
+  if (timer === undefined) return false;
+  session.win.clearTimeout(timer);
+  session[key] = undefined;
+  return true;
+}
+
+export function clearSessionTimers(session: OpenSession): void {
+  clearSessionTimer(session, "autosaveTimer");
+  clearSessionTimer(session, "imageRefreshTimer");
+  clearSessionTimer(session, "titleSyncTimer");
+}
+
 export class SessionRegistry {
   private readonly byTab = new Map<string, OpenSession>();
   private readonly byWindow = new WeakMap<Window, Map<number, string>>();
