@@ -1,10 +1,10 @@
-# Zotero Markdown
+# Bamboo 竹子
 
 [![Zotero compatibility](https://img.shields.io/badge/Zotero-9%2F10-green?style=flat-square&logo=zotero&logoColor=CC2936)](https://www.zotero.org)
-[![version](https://img.shields.io/badge/version-0.1.3-blue?style=flat-square)](https://github.com/l0o0/zotero-markdown/releases)
+[![version](https://img.shields.io/badge/version-0.1.7-blue?style=flat-square)](https://github.com/l0o0/bamboo/releases)
 [![license](https://img.shields.io/badge/license-AGPL--3.0-orange?style=flat-square)](./LICENSE)
 
-**Native Markdown for Zotero.** Treat `.md` files as first-class attachments — open, edit, preview, and create them inside Zotero.
+**Bamboo 竹子 brings native Markdown to Zotero.** Treat `.md` files as first-class attachments — open, edit, preview, and create them inside Zotero.
 
 [English](README.md) | [简体中文](doc/README-zhCN.md)
 
@@ -14,7 +14,7 @@
 
 Zotero is excellent for collecting and organizing research. In the AI era, **plain Markdown files** are the common currency of knowledge tools (Obsidian, LLMs, static sites, git).
 
-[Better Notes](https://github.com/windingwind/zotero-better-notes) greatly improves Zotero's built-in **Notes**, but those notes are still Zotero notes — not native `.md` files on disk. **Zotero Markdown** fills that gap: it complements Better Notes without touching Notes, and its Markdown files are drop-in plain text for Obsidian and AI workflows.
+[Better Notes](https://github.com/windingwind/zotero-better-notes) greatly improves Zotero's built-in **Notes**, but those notes are still Zotero notes — not native `.md` files on disk. **Bamboo 竹子** fills that gap: it complements Better Notes without touching Notes, and its Markdown files are drop-in plain text for Obsidian and AI workflows.
 
 ---
 
@@ -27,6 +27,8 @@ Zotero is excellent for collecting and organizing research. In the AI era, **pla
 - **New Markdown…** from the item context menu (stored attachment by default)
 - Supports **stored** and **linked** attachments
 - Preference to enable/disable intercepting open
+- Kebab menu with document info, safe renaming, folder reveal, and plugin settings
+- Import remote Markdown images into the note's local `assets/` directory for offline use
 
 ### Planned
 
@@ -40,14 +42,14 @@ Zotero is excellent for collecting and organizing research. In the AI era, **pla
 
 ## Install
 
-Download the latest `.xpi` from [Releases](https://github.com/l0o0/zotero-markdown/releases), then in Zotero: **Tools → Plugins → gear → Install Plugin From File…** and restart if prompted.
+Download the latest `bamboo-v{version}.xpi` from [Releases](https://github.com/l0o0/bamboo/releases), then in Zotero: **Tools → Plugins → gear → Install Plugin From File…** and restart if prompted.
 
 ### Development build
 
 ```bash
 pnpm install
 pnpm run build
-# XPI: .scaffold/build/zotero-markdown.xpi
+# XPI: .scaffold/build/bamboo-v{version}.xpi
 ```
 
 ---
@@ -60,6 +62,12 @@ pnpm run build
 3. Click **Preview** to render; **Edit** to return to source.
 4. Double-click any `.md` attachment later to reopen the editor.
 5. Or right-click a `.md` attachment → **Open with Markdown Editor**.
+
+Use the tab's kebab menu for document metadata, renaming, opening the containing
+folder, and Markdown-specific settings. **Import external images** downloads
+`http(s)` image references into the attachment's `assets/` directory and
+rewrites the Markdown links to local paths, so the document remains usable
+offline.
 
 Drag existing `.md` files into Zotero (or attach linked files) — double-click still opens them here.
 
@@ -102,7 +110,7 @@ China mainland users: project `.npmrc` already uses [npmmirror](https://npmmirro
 
 ## Configuration
 
-**Edit → Settings → Zotero Markdown**
+**Edit → Settings → Bamboo 竹子**
 
 - **Enable Markdown editor for .md attachments** — when off, Zotero opens `.md` with the system handler again
 
@@ -110,13 +118,13 @@ China mainland users: project `.npmrc` already uses [npmmirror](https://npmmirro
 
 ## API for other plugins
 
-Zotero Markdown exposes an in-process API at `Zotero.ZoteroMarkdown.api.markdown`
+Bamboo 竹子 exposes its in-process API at `Zotero.Bamboo.api.markdown`
 for other plugins / MCP bridges to create and edit `.md` documents inside Zotero.
 All methods are async, JSON-friendly, and reject with `MarkdownApiError`
 (`error.code` is stable).
 
 ```js
-const md = Zotero.ZoteroMarkdown.api.markdown;
+const md = Zotero.Bamboo.api.markdown;
 
 // List markdown attachments in the user library
 const docs = await md.list({ q: "note" });
@@ -158,7 +166,7 @@ Notes:
   changes — pass `force: true` to overwrite.
 - `rename` renames the underlying file; for linked attachments this renames
   the file on disk.
-- API version: `Zotero.ZoteroMarkdown.api.version` (currently `2`).
+- API version: `Zotero.Bamboo.api.version` (currently `2`).
 
 ---
 

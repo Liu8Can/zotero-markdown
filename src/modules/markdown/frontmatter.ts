@@ -1,5 +1,5 @@
 /**
- * YAML frontmatter helpers for Zotero Markdown notes.
+ * YAML frontmatter helpers for Bamboo notes.
  * Lightweight: no full YAML engine — serialize known fields, parse simple keys.
  */
 
@@ -145,7 +145,7 @@ export function buildNoteWithFrontmatter(options: {
 }): string {
   const { title, parent, includeBodyTitle = true } = options;
   const data = parent
-    ? frontmatterFromItem(parent)
+    ? { ...frontmatterFromItem(parent), title }
     : frontmatterForPersonalNote(title);
 
   const yaml = serializeFrontmatter(data);

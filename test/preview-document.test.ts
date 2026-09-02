@@ -1,12 +1,26 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
+  activePreviewOutlineID,
   applyAssetsToHtml,
   buildStandaloneDocument,
   documentTitle,
   previewOutlineAnchors,
   renderMarkdown,
 } from "../src/modules/markdown/preview.ts";
+import {
+  documentTitleCore,
+  renderMarkdownCore,
+} from "../src/modules/markdown/preview-render-core.ts";
+
+test("the worker-safe render core preserves preview behavior", () => {
+  const source = "---\ntitle: Worker title\n---\n\n```ts\nconst n = 1;\n```";
+  assert.equal(documentTitleCore(source), "Worker title");
+  assert.equal(renderMarkdownCore(source), renderMarkdown(source));
+  assert.match(renderMarkdownCore(source), /hljs-keyword/);
+  assert.doesNotMatch(renderMarkdownCore("[x](javascript:alert(1))"), /<a /);
+});
 
 test("strips frontmatter and renders a read-only document body", () => {
   const html = renderMarkdown(
@@ -42,6 +56,36 @@ test("rewrites local image sources to cached data URLs", () => {
     "assets/a.png": { dataUrl: "data:image/png;base64,abc" },
   });
   assert.match(html, /src="data:image\/png;base64,abc"/);
+});
+
+test("rejects unsafe link schemes, including obfuscated ones", () => {
+  // Plain javascript:/data:/vbscript: stay blocked (markdown-it default).
+  assert.doesNotMatch(renderMarkdown("[c](javascript:alert(1))"), /<a /);
+  assert.doesNotMatch(renderMarkdown("[c](data:text/html,<x>)"), /<a /);
+  assert.doesNotMatch(renderMarkdown("[c](vbscript:msgbox)"), /<a /);
+  // Percent-encoded scheme obfuscation is now rejected too.
+  assert.doesNotMatch(renderMarkdown("[c](%6aavascript:alert(1))"), /<a /);
+  // http(s) / mailto links still render.
+  assert.match(
+    renderMarkdown("[c](https://example.com)"),
+    /<a href="https:\/\/example\.com"/,
+  );
+  assert.match(
+    renderMarkdown("[c](mailto:a@b.co)"),
+    /<a href="mailto:a@b\.co"/,
+  );
+});
+
+test("hardens rendered links and remote images", () => {
+  const html = renderMarkdown(
+    "[x](https://example.com) ![img](https://example.com/a.png)",
+  );
+  assert.match(html, /rel="noopener noreferrer"/);
+  assert.match(html, /referrerpolicy="no-referrer"/);
+  // Local asset references survive for data-URL hydration.
+  const local = renderMarkdown("![a](assets/a.png)");
+  assert.match(local, /src="assets\/a\.png"/);
+  assert.match(local, /referrerpolicy="no-referrer"/);
 });
 
 test("highlights supported fenced code in preview and export", () => {
@@ -83,4 +127,32 @@ test("maps rendered headings to outline anchors by order", () => {
 
   assert.deepEqual(previewOutlineAnchors(items, 3), ["h1:0", "h2:12", null]);
   assert.deepEqual(previewOutlineAnchors(items, 1), ["h1:0"]);
+});
+
+test("maps preview heading geometry to the top visible section", () => {
+  const headings = [
+    { id: "one", top: 40 },
+    { id: "two", top: 140 },
+    { id: "three", top: 240 },
+  ];
+
+  assert.equal(activePreviewOutlineID(headings, 0), "one");
+  assert.equal(activePreviewOutlineID(headings, 139), "one");
+  assert.equal(activePreviewOutlineID(headings, 140), "two");
+  assert.equal(activePreviewOutlineID(headings, 999), "three");
+  assert.equal(activePreviewOutlineID([], 0), null);
+});
+
+test("the shared surface tracks and cleans up preview scrolling", () => {
+  const source = readFileSync(
+    new URL("../src/modules/markdown/tab.ts", import.meta.url),
+    "utf8",
+  );
+  assert.match(source, /bindPreviewOutlineTracking/);
+  assert.match(source, /addEventListener\("scroll"/);
+  assert.match(source, /requestAnimationFrame/);
+  assert.match(source, /activePreviewOutlineID/);
+  assert.match(source, /rect\.top \+ rect\.height \* 0\.5/);
+  assert.match(source, /unbindPreviewOutline/);
+  assert.match(source, /cancelAnimationFrame/);
 });

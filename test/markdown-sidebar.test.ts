@@ -84,7 +84,7 @@ describe("Markdown sidebar state", () => {
   });
 
   it("releases focus for other sidenav panes and restores it for Markdown", () => {
-    const markdownPaneID = "zotero-markdown@l0o0.github.io-zmd-markdown";
+    const markdownPaneID = "bamboo@@linxzh.com-zmd-markdown";
     assert.equal(sidebarFocusAction("info", markdownPaneID), "release");
     assert.equal(sidebarFocusAction("attachments", markdownPaneID), "release");
     assert.equal(sidebarFocusAction(markdownPaneID, markdownPaneID), "focus");
@@ -109,6 +109,99 @@ describe("Markdown sidebar state", () => {
     assert.equal(registry.release(win, oldBody), oldController);
     assert.equal(registry.get(currentBody), currentController);
     assert.deepEqual(registry.releaseWindow(win), [currentController]);
+  });
+
+  it("enumerates all live controllers across windows and releases them", () => {
+    const registry = new SidebarControllerRegistry<
+      object,
+      object,
+      { id: string }
+    >();
+    const winA = {};
+    const winB = {};
+    const bodyA = {};
+    const bodyB = {};
+    const bodyB2 = {};
+    const controllerA = { id: "a" };
+    const controllerB = { id: "b" };
+    const controllerB2 = { id: "b2" };
+
+    registry.bind(winA, bodyA, controllerA);
+    registry.bind(winB, bodyB, controllerB);
+    registry.bind(winB, bodyB2, controllerB2);
+
+    assert.deepEqual(
+      registry
+        .all()
+        .map((c) => c.id)
+        .sort(),
+      ["a", "b", "b2"],
+    );
+    // Replacing a body drops the old controller from the enumeration.
+    registry.bind(winB, bodyB2, { id: "b3" });
+    assert.deepEqual(
+      registry
+        .all()
+        .map((c) => c.id)
+        .sort(),
+      ["a", "b", "b3"],
+    );
+    // Window release removes all of its controllers.
+    assert.deepEqual(
+      registry
+        .releaseWindow(winB)
+        .map((c) => c.id)
+        .sort(),
+      ["b", "b3"],
+    );
+    assert.deepEqual(
+      registry.all().map((c) => c.id),
+      ["a"],
+    );
+  });
+
+  it("supports closing a sidebar session before its attachment is trashed", () => {
+    const source = readFileSync(
+      new URL("../src/modules/markdown/sidebar.ts", import.meta.url),
+      "utf8",
+    );
+    assert.match(source, /export async function closeSidebarSessions/);
+    assert.match(source, /closeItemSession\(itemID: number\)/);
+  });
+
+  it("allows the same attachment to stay open in a tab and the sidebar", () => {
+    const source = readFileSync(
+      new URL("../src/modules/markdown/sidebar.ts", import.meta.url),
+      "utf8",
+    );
+    assert.doesNotMatch(
+      source,
+      /sessionRegistry\.find\(this\.win,\s*item\.id\)/,
+    );
+    assert.doesNotMatch(
+      source,
+      /this\.destroyEditor\(\);\s*this\.showHint\(item\);/,
+    );
+  });
+
+  it("publishes sidebar edits and saves to the document sync registry", () => {
+    const source = readFileSync(
+      new URL("../src/modules/markdown/sidebar.ts", import.meta.url),
+      "utf8",
+    );
+    assert.match(source, /documentSyncRegistry\.register/);
+    assert.match(source, /documentSyncRegistry\.markEdited/);
+    assert.match(source, /documentSyncRegistry\.markSaved/);
+    assert.match(source, /documentSyncRegistry\s*\.\s*refreshOnFocus/);
+  });
+
+  it("forwards image cleanup requests through sidebar saves", () => {
+    const source = readFileSync(
+      new URL("../src/modules/markdown/sidebar.ts", import.meta.url),
+      "utf8",
+    );
+    assert.match(source, /write:\s*async \(value, request\)/);
+    assert.match(source, /cleanupImages:\s*request\.cleanupImages/);
   });
 
   it("lets the focused item-pane editor fill the available height", () => {
@@ -174,6 +267,23 @@ describe("Markdown sidebar state", () => {
     assert.match(source, /surface:\s*"sidebar"/);
   });
 
+  it("keeps standalone and tab opening in the sidebar more menu", () => {
+    const source = readFileSync(
+      new URL("../src/modules/markdown/sidebar.ts", import.meta.url),
+      "utf8",
+    );
+    assert.match(source, /dataset\.sidebarMenuAction/);
+    assert.match(source, /open-window/);
+    assert.match(source, /openMarkdownWindow/);
+    assert.match(source, /open-tab/);
+    assert.doesNotMatch(source, /const openTabButton = toolbarButton\(/);
+    assert.match(source, /setAttribute\("role", "menu"\)/);
+    assert.match(source, /setAttribute\("role", "menuitem"\)/);
+    assert.match(source, /event\.key === "Escape"/);
+    assert.match(source, /addEventListener\("pointerdown"/);
+    assert.match(source, /showSidebarOpenError/);
+  });
+
   it("keeps the sidebar toolbar in one compact row", () => {
     const css = sidebarEditorGeometryCSS();
     assert.match(
@@ -184,6 +294,19 @@ describe("Markdown sidebar state", () => {
     assert.match(
       css,
       /\.zmd-sidebar-toolbar-button\s*\{[^}]*flex:\s*0 0 35px[^}]*width:\s*35px[^}]*height:\s*35px[^}]*min-height:\s*35px[^}]*max-height:\s*35px[^}]*margin:\s*0/s,
+    );
+  });
+
+  it("fits the native sidebar icons inside Zotero's fixed slots", () => {
+    const css = sidebarEditorGeometryCSS();
+
+    assert.match(
+      css,
+      /item-pane-sidenav\s+\.btn\[data-pane="zmd-markdown"\][^{]*\{[^}]*background-size:\s*20px\s+20px\s*!important[^}]*background-position:\s*center[^}]*background-repeat:\s*no-repeat/s,
+    );
+    assert.match(
+      css,
+      /item-pane-custom-section\[data-pane="zmd-markdown"\][^}]*\.title::before[^}]*\{[^}]*background-size:\s*16px\s+16px\s*!important[^}]*background-position:\s*center[^}]*background-repeat:\s*no-repeat/s,
     );
   });
 

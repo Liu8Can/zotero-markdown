@@ -41,6 +41,18 @@ export function toolbarWidthAlignmentCSS(): string {
 
 export function sidebarEditorGeometryCSS(): string {
   return `
+item-pane-sidenav .btn[data-pane="zmd-markdown"] {
+  background-size: 20px 20px !important;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+
+item-pane-custom-section[data-pane="zmd-markdown"] > collapsible-section[data-pane="zmd-markdown"] > .head .title::before {
+  background-size: 16px 16px !important;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+
 .zmd-sidebar {
   height: auto;
 }
@@ -94,7 +106,7 @@ export function sidebarEditorGeometryCSS(): string {
 .zmd-sidebar-focus-section > collapsible-section > [data-type="body"] {
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  overflow: visible;
   margin: 0;
   padding: 0 !important;
 }
@@ -114,6 +126,7 @@ export function sidebarEditorGeometryCSS(): string {
 }
 
 .zmd-sidebar-toolbar {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 2px;
@@ -172,6 +185,51 @@ export function sidebarEditorGeometryCSS(): string {
 .zmd-sidebar-toolbar-button .zmd-icon {
   width: 17px;
   height: 17px;
+}
+
+.zmd-sidebar-more-menu {
+  position: absolute;
+  z-index: 20;
+  inset-block-start: 39px;
+  inset-inline-end: 4px;
+  min-inline-size: 190px;
+  padding: 4px;
+  border: 1px solid var(--zmd-border);
+  border-radius: 8px;
+  background: var(--zmd-surface);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 18%);
+}
+
+.zmd-sidebar-more-menu-item {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 32px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--zmd-text);
+  font: inherit;
+  font-size: 12px;
+  text-align: start;
+  cursor: pointer;
+}
+
+.zmd-sidebar-more-menu-item:hover {
+  background: var(--zmd-surface-2);
+}
+
+.zmd-sidebar-more-menu-item .zmd-btn-inner {
+  display: inline-flex;
+  flex: 0 0 17px;
+}
+
+.zmd-sidebar-more-menu-item .zmd-icon {
+  width: 16px;
+  height: 16px;
 }`;
 }
 
@@ -260,6 +318,480 @@ export function outlineSidebarCSS(): string {
 }`;
 }
 
+export function markdownModalCSS(): string {
+  return `
+.zotero-markdown-settings-host {
+  position: fixed !important;
+  inset: 0 !important;
+  z-index: 1000;
+  background: transparent !important;
+}
+
+.zotero-markdown-modal-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(15, 23, 42, 0.28);
+}
+
+.zotero-markdown-modal-backdrop[hidden] {
+  display: none;
+}
+
+.zotero-markdown-modal {
+  box-sizing: border-box;
+  inline-size: min(460px, 100%);
+  max-block-size: min(640px, 100%);
+  overflow: auto;
+  border: 1px solid var(--zmd-border);
+  border-radius: 10px;
+  background: var(--zmd-surface);
+  color: var(--zmd-text);
+  box-shadow: 0 18px 50px rgba(15, 23, 42, 0.24);
+}
+
+.zotero-markdown-modal.is-settings {
+  inline-size: min(760px, 100%);
+  block-size: min(620px, 100%);
+  max-block-size: min(680px, 100%);
+  display: grid;
+  grid-template-rows: 52px minmax(0, 1fr);
+  overflow: hidden;
+  border-radius: 8px;
+}
+
+.zotero-markdown-modal-header,
+.zotero-markdown-modal-footer {
+  display: flex;
+  align-items: center;
+}
+
+.zotero-markdown-modal-header {
+  justify-content: space-between;
+  min-block-size: 48px;
+  padding: 0 16px;
+  border-block-end: 1px solid var(--zmd-border);
+}
+
+.zotero-markdown-modal-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 650;
+}
+
+.zotero-markdown-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px;
+}
+
+.zotero-markdown-modal-body-settings {
+  min-block-size: 0;
+  padding: 0;
+  gap: 0;
+  overflow: visible;
+}
+
+.zotero-markdown-settings-workspace {
+  display: grid;
+  grid-template-columns: 188px minmax(0, 1fr);
+  min-block-size: 0;
+  block-size: 100%;
+}
+
+.zotero-markdown-settings-navigation {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-inline-size: 0;
+  padding: 18px 12px;
+  border-inline-end: 1px solid var(--zmd-border);
+  background: var(--zmd-surface-2);
+}
+
+.zotero-markdown-settings-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-block-size: 36px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--zmd-text-muted);
+  font: inherit;
+  font-size: 13px;
+  text-align: start;
+  cursor: pointer;
+}
+
+.zotero-markdown-settings-nav-item:hover {
+  background: var(--zmd-bg);
+  color: var(--zmd-text);
+}
+
+.zotero-markdown-settings-nav-item[aria-selected="true"] {
+  border-color: var(--zmd-border);
+  background: var(--zmd-surface);
+  color: var(--zmd-text);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+  font-weight: 600;
+}
+
+.zotero-markdown-settings-nav-item:focus-visible {
+  outline: 2px solid var(--zmd-accent);
+  outline-offset: 1px;
+}
+
+.zotero-markdown-settings-nav-icon,
+.zotero-markdown-settings-nav-icon .zmd-icon {
+  display: inline-flex;
+  inline-size: 16px;
+  block-size: 16px;
+  flex: 0 0 16px;
+}
+
+.zotero-markdown-settings-main {
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 0;
+  min-block-size: 0;
+  padding: 24px 28px;
+  overflow: hidden;
+}
+
+.zotero-markdown-settings-page {
+  flex: 1 1 auto;
+  min-block-size: 0;
+  overflow: auto;
+}
+
+.zotero-markdown-settings-page-title {
+  margin: 0 0 16px;
+  color: var(--zmd-text);
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.zotero-markdown-settings-page-title:focus {
+  outline: none;
+}
+
+.zotero-markdown-settings-description {
+  margin: -8px 0 14px;
+  color: var(--zmd-text-muted);
+  font-size: 12px;
+}
+
+.zotero-markdown-settings-check-row,
+.zotero-markdown-settings-row,
+.zotero-markdown-settings-shortcut-row {
+  box-sizing: border-box;
+  min-block-size: 52px;
+  border-block-end: 1px solid var(--zmd-border);
+  color: var(--zmd-text);
+  font-size: 13px;
+}
+
+.zotero-markdown-settings-check-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+}
+
+.zotero-markdown-settings-check-row input {
+  accent-color: var(--zmd-accent);
+}
+
+.zotero-markdown-settings-row,
+.zotero-markdown-settings-shortcut-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.zotero-markdown-settings-shortcut-controls {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.zotero-markdown-shortcut-overflow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 32px;
+  block-size: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--zmd-text-muted);
+  cursor: pointer;
+}
+
+.zotero-markdown-shortcut-overflow:hover {
+  background: var(--zmd-surface-2);
+  color: var(--zmd-text);
+}
+
+.zotero-markdown-shortcut-overflow-menu {
+  position: absolute;
+  z-index: 2;
+  inset-block-start: calc(100% + 4px);
+  inset-inline-end: 0;
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 112px;
+  padding: 4px;
+  border: 1px solid var(--zmd-border);
+  border-radius: 6px;
+  background: var(--zmd-surface);
+  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.14);
+}
+
+.zotero-markdown-shortcut-overflow-menu[hidden] {
+  display: none;
+}
+
+.zotero-markdown-shortcut-overflow-menu .zotero-markdown-modal-button {
+  justify-content: flex-start;
+  border: 0;
+  text-align: start;
+}
+
+.zotero-markdown-settings-about {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr);
+  gap: 14px 18px;
+  margin: 0;
+  padding-block: 8px;
+  font-size: 13px;
+}
+
+.zotero-markdown-settings-about dt {
+  color: var(--zmd-text-muted);
+}
+
+.zotero-markdown-settings-about dd {
+  margin: 0;
+  color: var(--zmd-text);
+  overflow-wrap: anywhere;
+}
+
+.zotero-markdown-settings-footer {
+  flex: 0 0 auto;
+  padding-block-start: 18px;
+  border-block-start: 1px solid var(--zmd-border);
+}
+
+.zotero-markdown-settings-footer .zotero-markdown-modal-button.is-primary {
+  min-inline-size: 72px;
+  border-color: var(--zmd-text);
+  background: var(--zmd-text);
+  color: var(--zmd-surface);
+}
+
+@media (max-width: 560px) {
+  .zotero-markdown-modal.is-settings {
+    block-size: min(680px, 100%);
+  }
+
+  .zotero-markdown-settings-workspace {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .zotero-markdown-settings-navigation {
+    flex-direction: row;
+    padding: 8px;
+    border-inline-end: 0;
+    border-block-end: 1px solid var(--zmd-border);
+    overflow-x: auto;
+  }
+
+  .zotero-markdown-settings-nav-item {
+    flex: 0 0 auto;
+  }
+
+  .zotero-markdown-settings-main {
+    padding: 18px 16px 16px;
+  }
+
+  .zotero-markdown-settings-row,
+  .zotero-markdown-settings-shortcut-row {
+    align-items: flex-start;
+    flex-direction: column;
+    padding-block: 12px;
+  }
+
+  .zotero-markdown-settings-shortcut-controls {
+    inline-size: 100%;
+  }
+}
+
+.zotero-markdown-modal-info {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  gap: 10px 14px;
+  margin: 0;
+  font-size: 12px;
+  user-select: text;
+  -moz-user-select: text;
+  cursor: text;
+}
+
+.zotero-markdown-modal-info dt {
+  color: var(--zmd-text-muted);
+}
+
+.zotero-markdown-modal-info dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.zotero-markdown-modal-label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--zmd-text-muted);
+  font-size: 12px;
+}
+
+.zotero-markdown-modal-input {
+  box-sizing: border-box;
+  inline-size: 100%;
+  min-block-size: 34px;
+  padding: 6px 9px;
+  border: 1px solid var(--zmd-border-strong);
+  border-radius: 6px;
+  background: var(--zmd-bg);
+  color: var(--zmd-text);
+  font: inherit;
+  font-size: 13px;
+}
+
+.zotero-markdown-modal-input.is-small {
+  inline-size: 76px;
+}
+
+.zotero-markdown-modal-shortcut-control {
+  min-block-size: 34px;
+  min-inline-size: 126px;
+  padding: 4px 7px;
+  border: 1px solid var(--zmd-border-strong);
+  border-radius: 6px;
+  background: var(--zmd-bg);
+  color: var(--zmd-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.zotero-markdown-modal-shortcut-control:hover,
+.zotero-markdown-modal-shortcut-control.is-recording {
+  background: var(--zmd-surface-2);
+}
+
+.zotero-markdown-modal-shortcut-control.is-recording {
+  border-color: var(--zmd-accent);
+}
+
+.zotero-markdown-modal-shortcut-control:focus-visible {
+  outline: 2px solid var(--zmd-accent);
+  outline-offset: 2px;
+}
+
+.zotero-markdown-modal-shortcut-control .zotero-markdown-modal-shortcut-value {
+  border: 0;
+  padding: 0;
+  background: transparent;
+}
+
+.zotero-markdown-modal-shortcut-value {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--zmd-text-muted);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.zotero-markdown-modal-shortcut-value kbd {
+  min-inline-size: 20px;
+  padding: 2px 5px;
+  border: 1px solid var(--zmd-border-strong);
+  border-radius: 4px;
+  background: var(--zmd-surface-2);
+  color: var(--zmd-text);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.2;
+  text-align: center;
+}
+
+.zotero-markdown-modal-input:focus-visible,
+.zotero-markdown-modal-button:focus-visible {
+  outline: 2px solid var(--zmd-accent);
+  outline-offset: 2px;
+}
+
+.zotero-markdown-modal-footer {
+  justify-content: flex-end;
+  gap: 8px;
+  margin-block-start: 4px;
+}
+
+.zotero-markdown-modal-button {
+  min-block-size: 32px;
+  padding: 0 11px;
+  border: 1px solid var(--zmd-border-strong);
+  border-radius: 6px;
+  background: var(--zmd-surface);
+  color: var(--zmd-text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.zotero-markdown-modal-button:hover {
+  background: var(--zmd-surface-2);
+}
+
+.zotero-markdown-modal-button.is-primary {
+  border-color: var(--zmd-accent);
+  background: var(--zmd-accent);
+  color: #fff;
+}
+
+.zotero-markdown-modal-button.is-close {
+  min-block-size: 30px;
+  inline-size: 30px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--zmd-text-muted);
+  font-size: 22px;
+  line-height: 1;
+}
+
+.zotero-markdown-modal-error {
+  margin: 0;
+  color: var(--zmd-danger, #c2410c);
+  font-size: 12px;
+}
+`;
+}
+
 export function injectMarkdownStyles(win: Window) {
   const doc = win.document;
   const id = `${addon.data.config.addonRef}-markdown-styles`;
@@ -302,6 +834,8 @@ tab-content.zotero-markdown-tab-content {
 }
 
 ${outlineSidebarCSS()}
+
+${markdownModalCSS()}
 
 /* ========== toolbar ========== */
 ${responsiveToolbarSizingCSS()}
@@ -712,6 +1246,40 @@ ${toolbarWidthAlignmentCSS()}
 }
 
 .zotero-markdown-preview-back:hover {
+  background: var(--zmd-surface-2);
+}
+
+.zotero-markdown-preview-error-state {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  max-width: 46em;
+  margin: 48px auto;
+  padding: 24px;
+  border: 1px solid var(--zmd-border);
+  border-radius: 8px;
+  color: var(--zmd-text-muted);
+  text-align: center;
+}
+
+.zotero-markdown-preview-error-state p {
+  margin: 0;
+}
+
+.zotero-markdown-preview-error-state button {
+  appearance: none;
+  border: 1px solid var(--zmd-border);
+  background: var(--zmd-surface);
+  color: var(--zmd-text);
+  border-radius: 7px;
+  min-height: 32px;
+  padding: 0 12px;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.zotero-markdown-preview-error-state button:hover {
   background: var(--zmd-surface-2);
 }
 

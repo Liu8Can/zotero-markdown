@@ -54,11 +54,7 @@ import {
   type EditorTheme,
   type ParentToEditorMessage,
 } from "../modules/markdown/editor-protocol";
-import {
-  activeOutlineID,
-  clampOutlinePosition,
-  extractEditorOutline,
-} from "./outline";
+import { clampOutlinePosition, extractEditorOutline } from "./outline";
 import { codeSyntaxHighlighting, editorThemeExtension } from "./theme";
 import { resolveCodeMirrorLanguage } from "./code-languages";
 import { imageDebug } from "./image-debug";
@@ -67,8 +63,9 @@ import {
   livePreviewWhen,
   setLiveImageAssets,
   setLiveTableCellEdit,
+  setLiveTableSelection,
 } from "./live-preview";
-import { rememberLiveAsset } from "./live-preview/assets";
+import { forgetLiveAsset, rememberLiveAsset } from "./live-preview/assets";
 import { tableKeymap } from "./table";
 import {
   activateTableCellByIndex,
@@ -87,6 +84,12 @@ import {
   type TableCellNavigateDetail,
 } from "./table-cell-edit";
 import {
+  isTableHandleClick,
+  remapTableSelection,
+  sameTableSelection,
+  type TableSelection,
+} from "./table-selection";
+import {
   planTableEdgeAction,
   TABLE_EDGE_ACTION_EVENT,
   type TableEdgeActionDetail,
@@ -95,13 +98,16 @@ import {
   planTableMoveColumnTo,
   planTableMoveRowTo,
   planTableOperation,
+  planTableSelectionOperation,
   tableTargetAt,
   type TableAction,
+  type TableSelectionAction,
 } from "./table-operations";
 import {
   createTableContextMenu,
   tableMenuItems,
   type TableContextMenu,
+  type TableMenuAction,
 } from "./table-menu";
 
 const themeCompartment = new Compartment();
@@ -122,6 +128,9 @@ interface TableDragSession {
   targetIndex: number;
   pointerId: number;
   handle: HTMLElement;
+  startX: number;
+  startY: number;
+  moved: boolean;
 }
 
 interface EditorRuntime {
@@ -136,10 +145,13 @@ interface EditorRuntime {
   removeTableCellListeners: (() => void) | null;
   tableContextMenu: TableContextMenu | null;
   tableContextPosition: number | null;
+  tableContextSelection: TableSelection;
   activeTableCell: TableCellEditTarget | null;
   tableDragSession: TableDragSession | null;
+  tableSelection: TableSelection;
   outlineItems: EditorOutlineItem[];
   outlineTimer: number | null;
+  outlineFrame: number | null;
   activeOutlineID: string | null;
 }
 
@@ -155,15 +167,27 @@ const runtime: EditorRuntime = {
   removeTableCellListeners: null,
   tableContextMenu: null,
   tableContextPosition: null,
+  tableContextSelection: null,
   activeTableCell: null,
   tableDragSession: null,
+  tableSelection: null,
   outlineItems: [],
   outlineTimer: null,
+  outlineFrame: null,
   activeOutlineID: null,
 };
 
 const editorChannel =
   new URL(window.location.href).searchParams.get("channel") || "";
+
+function editorDebug(event: string, details?: unknown) {
+  const message = `[Bamboo][EditorDebug] ${event}`;
+  try {
+    console.log(message, details ?? "");
+  } catch {
+    // ignore console failures in chrome documents
+  }
+}
 
 function activateImageLine(image: HTMLElement) {
   const editor = runtime.view;
@@ -241,6 +265,35 @@ function dispatchActiveTableCell(target: TableCellEditTarget | null) {
   });
 }
 
+function setTableSelection(selection: TableSelection) {
+  if (sameTableSelection(runtime.tableSelection, selection)) return;
+  runtime.tableSelection = selection;
+  runtime.tableContextSelection = null;
+  runtime.tableContextMenu?.close();
+  runtime.activeTableCell = null;
+  runtime.view?.dispatch({
+    effects: [
+      setLiveTableSelection.of(selection),
+      setLiveTableCellEdit.of(null),
+      editorEditableEffect(),
+    ],
+  });
+}
+
+function selectionContainsTableTarget(
+  selection: TableSelection,
+  target: {
+    tableFrom: number;
+    rowIndex: number;
+    columnIndex: number;
+  },
+) {
+  if (!selection || selection.tableFrom !== target.tableFrom) return false;
+  return selection.kind === "row"
+    ? selection.rowIndex === target.rowIndex
+    : selection.columnIndex === target.columnIndex;
+}
+
 function syncEditingCellDom(value: string, caretOffset: number) {
   const cell = runtime.view?.dom.querySelector(
     ".zmd-lp-table-cell-editing",
@@ -311,6 +364,33 @@ function applyActiveCellKey(event: KeyboardEvent): boolean {
     effects: setLiveTableCellEdit.of(plan.active),
   });
   syncEditingCellDom(plan.active.value, plan.active.caretOffset);
+  return true;
+}
+
+function applyTableSelectionDelete(): boolean {
+  const view = runtime.view;
+  const selection = runtime.tableSelection;
+  if (!view || !selection) return false;
+  if (view.state.readOnly) return false;
+  const plan = planTableSelectionOperation(
+    view.state,
+    selection,
+    "delete-selection",
+  );
+  if (!plan) return true;
+  runtime.tableSelection = plan.nextTableSelection;
+  runtime.tableContextSelection = null;
+  runtime.activeTableCell = null;
+  view.dispatch({
+    changes: plan.changes,
+    selection: plan.selection,
+    effects: [
+      setLiveTableSelection.of(plan.nextTableSelection),
+      setLiveTableCellEdit.of(null),
+      editorEditableEffect(),
+    ],
+    scrollIntoView: true,
+  });
   return true;
 }
 
@@ -411,6 +491,20 @@ function applyTableDragHighlight(session: TableDragSession) {
 function onTableDragMove(event: PointerEvent) {
   const session = runtime.tableDragSession;
   if (!session || event.pointerId !== session.pointerId) return;
+  if (!session.moved) {
+    if (
+      isTableHandleClick(
+        session.startX,
+        session.startY,
+        event.clientX,
+        event.clientY,
+      )
+    ) {
+      return;
+    }
+    session.moved = true;
+    applyTableDragHighlight(session);
+  }
   const targetIndex = tableDragTargetAtPoint(
     event.clientX,
     event.clientY,
@@ -436,12 +530,44 @@ function onTableDragEnd(event: PointerEvent) {
   clearTableDragHighlight();
 
   if (event.type === "pointercancel" || !runtime.view) return;
+  if (!session.moved) {
+    setTableSelection(
+      session.kind === "row"
+        ? {
+            kind: "row",
+            tableFrom: session.tableFrom,
+            rowIndex: session.fromIndex,
+          }
+        : {
+            kind: "column",
+            tableFrom: session.tableFrom,
+            columnIndex: session.fromIndex,
+          },
+    );
+    return;
+  }
   const targetIndex = tableDragTargetAtPoint(
     event.clientX,
     event.clientY,
     session,
   );
-  if (targetIndex == null || targetIndex === session.fromIndex) return;
+  if (targetIndex == null) return;
+  if (targetIndex === session.fromIndex) {
+    setTableSelection(
+      session.kind === "row"
+        ? {
+            kind: "row",
+            tableFrom: session.tableFrom,
+            rowIndex: session.fromIndex,
+          }
+        : {
+            kind: "column",
+            tableFrom: session.tableFrom,
+            columnIndex: session.fromIndex,
+          },
+    );
+    return;
+  }
   const plan =
     session.kind === "row"
       ? planTableMoveRowTo(
@@ -457,10 +583,28 @@ function onTableDragEnd(event: PointerEvent) {
           targetIndex,
         );
   if (!plan) return;
+  const selection: TableSelection =
+    session.kind === "row"
+      ? {
+          kind: "row",
+          tableFrom: session.tableFrom,
+          rowIndex: targetIndex,
+        }
+      : {
+          kind: "column",
+          tableFrom: session.tableFrom,
+          columnIndex: targetIndex,
+        };
+  runtime.tableSelection = selection;
+  runtime.activeTableCell = null;
   runtime.view.dispatch({
     changes: plan.changes,
     selection: plan.selection,
-    effects: setLiveTableCellEdit.of(null),
+    effects: [
+      setLiveTableCellEdit.of(null),
+      setLiveTableSelection.of(selection),
+      editorEditableEffect(),
+    ],
     scrollIntoView: true,
   });
 }
@@ -497,6 +641,9 @@ function startTableDrag(event: PointerEvent): boolean {
     targetIndex: fromIndex,
     pointerId: event.pointerId,
     handle,
+    startX: event.clientX,
+    startY: event.clientY,
+    moved: false,
   };
   runtime.tableDragSession = session;
   try {
@@ -507,7 +654,6 @@ function startTableDrag(event: PointerEvent): boolean {
   document.addEventListener("pointermove", onTableDragMove);
   document.addEventListener("pointerup", onTableDragEnd);
   document.addEventListener("pointercancel", onTableDragEnd);
-  applyTableDragHighlight(session);
   event.preventDefault();
   return true;
 }
@@ -578,9 +724,14 @@ function bindTableCellEditing(host: HTMLElement) {
     });
   };
   const onPointerDown = (event: PointerEvent) => {
-    if (!runtime.activeTableCell) return;
-    if (isInsideSelector(event, ".zmd-lp-table-cell")) return;
+    if (event.button === 2) return;
+    if (isInsideSelector(event, "[data-zmd-table-drag]")) return;
     if (isInsideSelector(event, ".zmd-lp-table-edge-action")) return;
+    if (isInsideSelector(event, ".zmd-table-context-menu")) return;
+    const insideCell = isInsideSelector(event, ".zmd-lp-table-cell");
+    if (runtime.tableSelection) setTableSelection(null);
+    if (insideCell) return;
+    if (!runtime.activeTableCell) return;
     dispatchActiveTableCell(null);
   };
   const onDragHandlePointerDown = (event: PointerEvent) => {
@@ -662,10 +813,33 @@ function postToParent(message: {
   );
 }
 
+function activeOutlineAtScrollThreshold(
+  view: EditorView,
+  items: readonly EditorOutlineItem[],
+): string | null {
+  if (!items.length) return null;
+  const { scrollDOM } = view;
+  if (
+    scrollDOM.scrollTop + scrollDOM.clientHeight >=
+    scrollDOM.scrollHeight - 2
+  ) {
+    return items.at(-1)?.id ?? null;
+  }
+  const rect = scrollDOM.getBoundingClientRect();
+  const threshold = rect.top + rect.height * 0.5;
+  let active = items[0].id;
+  for (const item of items) {
+    const headingTop = view.documentTop + view.lineBlockAt(item.from).top;
+    if (headingTop > threshold) break;
+    active = item.id;
+  }
+  return active;
+}
+
 function publishOutline(view: EditorView) {
   runtime.outlineTimer = null;
   const items = extractEditorOutline(view.state);
-  const activeID = activeOutlineID(items, view.state.selection.main.head);
+  const activeID = activeOutlineAtScrollThreshold(view, items);
   runtime.outlineItems = items;
   runtime.activeOutlineID = activeID;
   postToParent({ type: "outline", payload: { items, activeID } });
@@ -683,13 +857,18 @@ function scheduleOutlineUpdate(view: EditorView, immediate = false) {
 }
 
 function publishActiveOutline(view: EditorView) {
-  const activeID = activeOutlineID(
-    runtime.outlineItems,
-    view.state.selection.main.head,
-  );
+  const activeID = activeOutlineAtScrollThreshold(view, runtime.outlineItems);
   if (activeID === runtime.activeOutlineID) return;
   runtime.activeOutlineID = activeID;
   postToParent({ type: "outlineActive", payload: { activeID } });
+}
+
+function scheduleActiveOutline(view: EditorView) {
+  if (runtime.outlineFrame != null) return;
+  runtime.outlineFrame = window.requestAnimationFrame(() => {
+    runtime.outlineFrame = null;
+    if (runtime.view === view) publishActiveOutline(view);
+  });
 }
 
 function guttersForMode(mode: EditorMode): Extension {
@@ -705,7 +884,10 @@ function modeUiForMode(mode: EditorMode): Extension {
   });
 }
 
-function buildExtensions(init: EditorInitPayload): Extension[] {
+function buildExtensions(
+  init: EditorInitPayload,
+  disableLivePreview = false,
+): Extension[] {
   runtime.theme = init.theme;
   runtime.fontSize = init.fontSize;
   runtime.mode = init.mode === "source" ? "source" : "live";
@@ -728,6 +910,12 @@ function buildExtensions(init: EditorInitPayload): Extension[] {
       keymap.of([
         {
           any(_view, event) {
+            if (
+              runtime.tableSelection &&
+              (event.key === "Delete" || event.key === "Backspace")
+            ) {
+              return applyTableSelectionDelete();
+            }
             if (!runtime.activeTableCell) return false;
             if (isInsideSelector(event, ".zmd-lp-table-cell-editing")) {
               return false;
@@ -803,11 +991,41 @@ function buildExtensions(init: EditorInitPayload): Extension[] {
       ),
       codeSyntaxHighlighting(init.theme),
     ]),
-    liveCompartment.of(livePreviewWhen(runtime.mode === "live")),
+    liveCompartment.of(
+      disableLivePreview ? [] : livePreviewWhen(runtime.mode === "live"),
+    ),
     modeAttrCompartment.of(modeUiForMode(runtime.mode)),
     readOnlyCompartment.of(EditorState.readOnly.of(!!init.readOnly)),
     editorEditableCompartment.of(EditorView.editable.of(!init.readOnly)),
     EditorView.updateListener.of((update) => {
+      if (update.docChanged && runtime.tableSelection) {
+        const hasSelectionEffect = update.transactions.some((transaction) =>
+          transaction.effects.some((effect) =>
+            effect.is(setLiveTableSelection),
+          ),
+        );
+        if (!hasSelectionEffect) {
+          const nextSelection = remapTableSelection(
+            update.state,
+            runtime.tableSelection,
+            update.changes,
+          );
+          if (!sameTableSelection(runtime.tableSelection, nextSelection)) {
+            runtime.tableSelection = nextSelection;
+            const view = update.view;
+            queueMicrotask(() => {
+              if (
+                runtime.view === view &&
+                sameTableSelection(runtime.tableSelection, nextSelection)
+              ) {
+                view.dispatch({
+                  effects: setLiveTableSelection.of(nextSelection),
+                });
+              }
+            });
+          }
+        }
+      }
       if (update.docChanged && runtime.activeTableCell) {
         const hasActiveEffect = update.transactions.some((transaction) =>
           transaction.effects.some((effect) => effect.is(setLiveTableCellEdit)),
@@ -820,7 +1038,7 @@ function buildExtensions(init: EditorInitPayload): Extension[] {
           );
         }
       }
-      if (update.selectionSet) publishActiveOutline(update.view);
+      if (update.viewportChanged) scheduleActiveOutline(update.view);
       if (!update.docChanged) return;
       scheduleOutlineUpdate(update.view);
       if (
@@ -856,11 +1074,24 @@ function buildExtensions(init: EditorInitPayload): Extension[] {
         if (position == null) return false;
         const tableTarget = tableTargetAt(editorView.state, position);
         if (!tableTarget || !runtime.tableContextMenu) return false;
+        const selectedTarget = selectionContainsTableTarget(
+          runtime.tableSelection,
+          tableTarget,
+        );
+        if (runtime.tableSelection && !selectedTarget) {
+          setTableSelection(null);
+        }
+        const contextSelection = selectedTarget ? runtime.tableSelection : null;
         runtime.tableContextPosition = position;
+        runtime.tableContextSelection = contextSelection;
         runtime.tableContextMenu.open(
           event.clientX,
           event.clientY,
-          tableMenuItems(tableTarget, editorView.state.readOnly),
+          tableMenuItems(
+            tableTarget,
+            editorView.state.readOnly,
+            contextSelection,
+          ),
         );
         event.preventDefault();
         return true;
@@ -946,7 +1177,50 @@ function prefixLineInView(v: EditorView, prefix: string) {
   v.focus();
 }
 
+function isTableSelectionAction(
+  action: TableMenuAction,
+): action is TableSelectionAction {
+  return (
+    action === "clear-selection" ||
+    action === "delete-selection" ||
+    action === "align-selection-default" ||
+    action === "align-selection-left" ||
+    action === "align-selection-center" ||
+    action === "align-selection-right"
+  );
+}
+
+function dispatchTableSelectionAction(
+  selection: TableSelection,
+  action: TableSelectionAction,
+) {
+  const view = runtime.view;
+  if (!view || !selection || view.state.readOnly) return;
+  const plan = planTableSelectionOperation(view.state, selection, action);
+  if (!plan) return;
+  runtime.tableSelection = plan.nextTableSelection;
+  runtime.tableContextSelection = null;
+  runtime.activeTableCell = null;
+  view.dispatch({
+    changes: plan.changes,
+    selection: plan.selection,
+    effects: [
+      setLiveTableSelection.of(plan.nextTableSelection),
+      setLiveTableCellEdit.of(null),
+      editorEditableEffect(),
+    ],
+    scrollIntoView: true,
+  });
+  view.focus();
+}
+
 function createOrResetEditor(init: EditorInitPayload) {
+  editorDebug("init-received", {
+    channel: editorChannel,
+    mode: init.mode,
+    surface: init.surface,
+    docLength: init.doc?.length ?? 0,
+  });
   const host = document.getElementById("editor-root");
   if (!host) {
     postToParent({
@@ -965,6 +1239,8 @@ function createOrResetEditor(init: EditorInitPayload) {
     runtime.removeTableCellListeners?.();
     cancelTableDrag();
     runtime.activeTableCell = null;
+    runtime.tableSelection = null;
+    runtime.tableContextSelection = null;
     runtime.tableContextMenu?.destroy();
     runtime.tableContextMenu = null;
     runtime.tableContextPosition = null;
@@ -974,31 +1250,68 @@ function createOrResetEditor(init: EditorInitPayload) {
 
   runtime.docRev = 0;
   runtime.imageAssets = {};
-  const state = EditorState.create({
-    doc: init.doc ?? "",
-    extensions: buildExtensions(init),
-  });
-
-  runtime.view = new EditorView({
-    state,
-    parent: host,
-  });
+  runtime.tableSelection = null;
+  runtime.tableContextSelection = null;
+  let state: EditorState;
+  try {
+    editorDebug("state-create-start");
+    state = EditorState.create({
+      doc: init.doc ?? "",
+      extensions: buildExtensions(init),
+    });
+    editorDebug("state-create-complete");
+    runtime.view = new EditorView({ state, parent: host });
+    editorDebug("view-create-complete", {
+      mode: runtime.mode,
+      docLength: runtime.view.state.doc.length,
+    });
+  } catch (error) {
+    editorDebug("live-init-failed", {
+      message: error instanceof Error ? error.message : String(error),
+      stack: error instanceof Error ? error.stack : undefined,
+    });
+    runtime.view?.destroy();
+    runtime.view = null;
+    postToParent({
+      type: "error",
+      payload: {
+        message: `Live Preview initialization failed; using Source mode: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      },
+    });
+    const fallbackInit = { ...init, mode: "source" as const };
+    runtime.mode = "source";
+    state = EditorState.create({
+      doc: fallbackInit.doc ?? "",
+      extensions: buildExtensions(fallbackInit, true),
+    });
+    runtime.view = new EditorView({ state, parent: host });
+    editorDebug("source-fallback-complete", {
+      docLength: runtime.view.state.doc.length,
+    });
+  }
   runtime.tableContextMenu = createTableContextMenu({
     document,
     parent: runtime.view.dom,
-    onAction: (action: TableAction) => {
-      if (
-        !runtime.view ||
-        runtime.tableContextPosition == null ||
-        runtime.view.state.readOnly
-      )
+    onAction: (action: TableMenuAction) => {
+      if (!runtime.view) return;
+      if (isTableSelectionAction(action)) {
+        dispatchTableSelectionAction(runtime.tableContextSelection, action);
+        return;
+      }
+      if (runtime.tableContextPosition == null || runtime.view.state.readOnly)
         return;
       const target = tableTargetAt(
         runtime.view.state,
         runtime.tableContextPosition,
       );
       if (!target) return;
-      const plan = planTableOperation(runtime.view.state, target, action);
+      const plan = planTableOperation(
+        runtime.view.state,
+        target,
+        action as TableAction,
+      );
       if (!plan) return;
       const nextState = runtime.view.state.update({
         changes: plan.changes,
@@ -1022,6 +1335,7 @@ function createOrResetEditor(init: EditorInitPayload) {
 }
 
 function handleParentMessage(data: ParentToEditorMessage) {
+  editorDebug("parent-message", { type: data.type, channel: editorChannel });
   switch (data.type) {
     case "init":
       createOrResetEditor(data.payload);
@@ -1041,7 +1355,19 @@ function handleParentMessage(data: ParentToEditorMessage) {
     }
     case "replaceRange": {
       if (!runtime.view) return;
-      runtime.view.dispatch({ changes: data.payload });
+      // Clamp against the current document: the parent computes these
+      // positions from its echoed mirror, which can lag the live buffer
+      // during fast typing — an out-of-range dispatch would throw inside
+      // CodeMirror and the title sync would fail silently.
+      const docLength = runtime.view.state.doc.length;
+      const from = data.payload.from;
+      const to = data.payload.to;
+      if (!Number.isFinite(from) || !Number.isFinite(to)) return;
+      const safeFrom = Math.max(0, Math.min(Math.trunc(from), docLength));
+      const safeTo = Math.max(safeFrom, Math.min(Math.trunc(to), docLength));
+      runtime.view.dispatch({
+        changes: { from: safeFrom, to: safeTo, insert: data.payload.insert },
+      });
       break;
     }
     case "insertText": {
@@ -1146,7 +1472,10 @@ function handleParentMessage(data: ParentToEditorMessage) {
     case "setReadOnly": {
       if (!runtime.view) return;
       const readOnly = !!data.payload.readOnly;
-      if (readOnly) runtime.activeTableCell = null;
+      if (readOnly) {
+        setTableSelection(null);
+        runtime.activeTableCell = null;
+      }
       runtime.view.dispatch({
         effects: [
           readOnlyCompartment.reconfigure(EditorState.readOnly.of(readOnly)),
@@ -1159,13 +1488,19 @@ function handleParentMessage(data: ParentToEditorMessage) {
       break;
     }
     case "setMode": {
+      setTableSelection(null);
       dispatchActiveTableCell(null);
       applyMode(data.payload.mode === "source" ? "source" : "live");
       break;
     }
     case "setImageAssets": {
       if (!runtime.view) return;
-      runtime.imageAssets = { ...runtime.imageAssets, ...data.payload.assets };
+      // Full-set pushes (the parent sends the complete map for the current
+      // document) replace the map so stale data URLs from removed references
+      // do not accumulate; single-asset pushes (`replace: false`) merge.
+      runtime.imageAssets = data.payload.replace
+        ? { ...data.payload.assets }
+        : { ...runtime.imageAssets, ...data.payload.assets };
       for (const reference of Object.keys(data.payload.assets)) {
         rememberLiveAsset(reference);
       }
@@ -1184,6 +1519,11 @@ function handleParentMessage(data: ParentToEditorMessage) {
           error: data.payload.error,
         },
       };
+      if (data.payload.error) {
+        // Failed resolution: allow a later re-request (cooldown-bounded in
+        // assets.ts) so the placeholder recovers once the file appears.
+        forgetLiveAsset(data.payload.reference);
+      }
       runtime.view.dispatch({
         effects: setLiveImageAssets.of(runtime.imageAssets),
       });
@@ -1194,12 +1534,18 @@ function handleParentMessage(data: ParentToEditorMessage) {
         window.clearTimeout(runtime.outlineTimer);
         runtime.outlineTimer = null;
       }
+      if (runtime.outlineFrame != null) {
+        window.cancelAnimationFrame(runtime.outlineFrame);
+        runtime.outlineFrame = null;
+      }
       runtime.outlineItems = [];
       runtime.activeOutlineID = null;
       runtime.removeImageDoubleClickListener?.();
       runtime.removeTableCellListeners?.();
       cancelTableDrag();
       runtime.activeTableCell = null;
+      runtime.tableSelection = null;
+      runtime.tableContextSelection = null;
       runtime.tableContextMenu?.destroy();
       runtime.tableContextMenu = null;
       runtime.tableContextPosition = null;
@@ -1234,6 +1580,22 @@ const PARENT_TO_EDITOR_TYPES = new Set([
 ]);
 
 function onWindowMessage(event: MessageEvent) {
+  editorDebug("message-received", {
+    sourceIsParent: event.source === window.parent,
+    sourceIsNull: event.source == null,
+    type: (event.data as { type?: unknown } | null)?.type,
+    channel: (event.data as { channel?: unknown } | null)?.channel,
+  });
+  // Only ever accept messages from the embedding parent window. Without this
+  // check, any script running in the parent document context could forge
+  // editor commands (setValue / destroy / ...) for a guessed channel.
+  // In Zotero's privileged chrome iframe, MessageEvent.source can be null or
+  // a wrapper that is not object-identical to window.parent. The channel and
+  // protocol checks below remain mandatory, so accept those two valid cases.
+  if (event.source != null && event.source !== window.parent) {
+    editorDebug("message-rejected-source");
+    return;
+  }
   if (!isEditorProtocolMessage(event.data)) return;
   if (!PARENT_TO_EDITOR_TYPES.has(event.data.type)) return;
   if (event.data.channel !== editorChannel) return;
@@ -1251,6 +1613,11 @@ function onWindowMessage(event: MessageEvent) {
 }
 
 function boot() {
+  editorDebug("boot", {
+    readyState: document.readyState,
+    channel: editorChannel,
+    hasRoot: !!document.getElementById("editor-root"),
+  });
   window.addEventListener("message", onWindowMessage);
   postToParent({ type: "ready" });
 }

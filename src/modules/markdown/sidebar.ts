@@ -15,7 +15,8 @@ import { persistMarkdownContent } from "./persist";
 import { isMarkdownAttachment } from "./detect";
 import { createMarkdownAttachment } from "./create";
 import { openMarkdownTab } from "./tab";
-import { sessionRegistry } from "./session-registry";
+import { openMarkdownWindow } from "./window";
+import { documentSyncRegistry } from "./document-sync";
 import { stripFrontmatter } from "./frontmatter";
 import {
   resolveImageAssetEntry,
@@ -46,6 +47,7 @@ import {
 const AUTOSAVE_DELAY_MS = 1500;
 const PENDING_RENDER_INTERVAL_MS = 100;
 const PENDING_RENDER_MAX_RETRIES = 50;
+let sidebarControllerSequence = 0;
 
 const controllers = new SidebarControllerRegistry<
   _ZoteroTypes.MainWindow,
@@ -53,8 +55,38 @@ const controllers = new SidebarControllerRegistry<
   SidebarController
 >();
 
+/**
+ * Sidebar editor sessions currently editing `itemID` (across windows).
+ * Lets the public API treat sidebar edits like tab sessions: reads prefer the
+ * live buffer and writes conflict on unsaved changes instead of silently
+ * clobbering each other (see `api.ts` `currentContent` / `writeContent`).
+ */
+export function findSidebarSessions(
+  itemID: number,
+): Array<{ editor: MarkdownEditorHandle; save: SaveCoordinator }> {
+  const out: Array<{ editor: MarkdownEditorHandle; save: SaveCoordinator }> =
+    [];
+  for (const controller of controllers.all()) {
+    if (controller.currentItemID !== itemID) continue;
+    const session = controller.getSession();
+    if (session) out.push(session);
+  }
+  return out;
+}
+
+/** Save and close every sidebar editor for an attachment before removal. */
+export async function closeSidebarSessions(itemID: number): Promise<number> {
+  const matching = controllers
+    .all()
+    .filter((controller) => controller.currentItemID === itemID);
+  const closed = await Promise.all(
+    matching.map((controller) => controller.closeItemSession(itemID)),
+  );
+  return closed.filter(Boolean).length;
+}
+
 function faviconURL(): string {
-  return `chrome://${addon.data.config.addonRef}/content/icons/favicon.png`;
+  return `chrome://${addon.data.config.addonRef}/content/icons/favicon.svg`;
 }
 
 let sectionKey: string | null = null;
@@ -123,7 +155,7 @@ export function registerSidebarSection(): void {
   }
 }
 
-export function unregisterSidebarSection(): void {
+export async function unregisterSidebarSection(): Promise<void> {
   if (sectionKey) {
     try {
       Zotero.ItemPaneManager?.unregisterSection(sectionKey);
@@ -132,20 +164,20 @@ export function unregisterSidebarSection(): void {
     }
     sectionKey = null;
   }
-  for (const win of Zotero.getMainWindows()) {
-    for (const controller of controllers.releaseWindow(win)) {
-      controller.destroy();
-    }
-  }
+  await Promise.all(
+    Zotero.getMainWindows().flatMap((win) =>
+      controllers.releaseWindow(win).map((controller) => controller.destroy()),
+    ),
+  );
 }
 
-/** Destroy the sidebar editor for a closing window. */
-export function disposeSidebarForWindow(win: Window): void {
-  for (const controller of controllers.releaseWindow(
-    win as _ZoteroTypes.MainWindow,
-  )) {
-    controller.destroy();
-  }
+/** Destroy the sidebar editor for a closing window (awaits the final flush). */
+export async function disposeSidebarForWindow(win: Window): Promise<void> {
+  await Promise.all(
+    controllers
+      .releaseWindow(win as _ZoteroTypes.MainWindow)
+      .map((controller) => controller.destroy()),
+  );
 }
 
 async function readFileText(path: string): Promise<string> {
@@ -172,6 +204,7 @@ function listSnippet(content: string): string {
 
 class SidebarController {
   private readonly win: _ZoteroTypes.MainWindow;
+  private readonly controllerID = ++sidebarControllerSequence;
   private readonly root: HTMLElement;
   private readonly toolbar: HTMLElement;
   private readonly listEl: HTMLElement;
@@ -179,6 +212,32 @@ class SidebarController {
   private readonly emptyEl: HTMLElement;
   private readonly emptyText: HTMLElement;
   private readonly hintEl: HTMLElement;
+  private readonly moreMenu: HTMLElement;
+  private readonly moreButton: HTMLButtonElement;
+
+  /** Item currently edited by this controller (null when idle). */
+  get currentItemID(): number | null {
+    return this.itemID;
+  }
+
+  /** Live editor + save coordinator when this controller is editing. */
+  getSession(): { editor: MarkdownEditorHandle; save: SaveCoordinator } | null {
+    return this.editor && this.save
+      ? { editor: this.editor, save: this.save }
+      : null;
+  }
+
+  async closeItemSession(itemID: number): Promise<boolean> {
+    if (this.itemID !== itemID) return false;
+    this.renderSeq++;
+    if (this.autosaveTimer != null) {
+      this.win.clearTimeout(this.autosaveTimer);
+      this.autosaveTimer = null;
+    }
+    await this.save?.request({ force: true });
+    if (this.itemID === itemID) this.destroyEditor();
+    return true;
+  }
 
   private editor: MarkdownEditorHandle | null = null;
   private save: SaveCoordinator | null = null;
@@ -186,6 +245,9 @@ class SidebarController {
   private itemID: number | null = null;
   private editable = true;
   private autosaveTimer: number | null = null;
+  private documentSyncSourceID: string | null = null;
+  private documentSyncRefresh: Promise<void> | null = null;
+  private unbindDocumentSync: (() => void) | null = null;
   private setSummary: ((summary: string) => void) | null = null;
   private lastSummary: ((summary: string) => void) | null = null;
   private pendingBody: HTMLElement | null = null;
@@ -238,30 +300,45 @@ class SidebarController {
       return button;
     };
 
-    const openTabButton = toolbarButton(
-      "open-tab",
-      "在新标签页打开",
-      iconOpenInNew(),
-    );
-    const separator = doc.createElement("span");
-    separator.className = "zmd-sidebar-toolbar-separator";
     const formatButtons = [
-      toolbarButton("bold", "粗体", iconBold(), true),
-      toolbarButton("italic", "斜体", iconItalic(), true),
-      toolbarButton("h1", "一级标题", iconH1(), true),
-      toolbarButton("list", "无序列表", iconList(), true),
-      toolbarButton("link", "链接", iconLink(), true),
+      toolbarButton("bold", getString("sidebar-bold"), iconBold(), true),
+      toolbarButton("italic", getString("sidebar-italic"), iconItalic(), true),
+      toolbarButton("h1", getString("sidebar-h1"), iconH1(), true),
+      toolbarButton("list", getString("sidebar-list"), iconList(), true),
+      toolbarButton("link", getString("sidebar-link"), iconLink(), true),
     ];
     const spacer = doc.createElement("span");
     spacer.className = "zmd-sidebar-toolbar-spacer";
-    const moreButton = toolbarButton("more", "更多", iconMoreHorizontal());
-    this.toolbar.append(
-      openTabButton,
-      separator,
-      ...formatButtons,
-      spacer,
-      moreButton,
+    const moreButton = toolbarButton(
+      "more",
+      getString("sidebar-more"),
+      iconMoreHorizontal(),
     );
+    this.moreButton = moreButton;
+    moreButton.setAttribute("aria-expanded", "false");
+
+    this.moreMenu = doc.createElement("div");
+    this.moreMenu.className = "zmd-sidebar-more-menu";
+    this.moreMenu.hidden = true;
+    this.moreMenu.setAttribute("role", "menu");
+    const menuItem = (action: string, label: string, icon: string) => {
+      const button = doc.createElement("button");
+      button.type = "button";
+      button.className = "zmd-sidebar-more-menu-item";
+      button.dataset.sidebarMenuAction = action;
+      button.setAttribute("role", "menuitem");
+      button.innerHTML = `${iconOnlyButtonHtml(icon)}<span>${label}</span>`;
+      return button;
+    };
+    this.moreMenu.append(
+      menuItem("open-tab", getString("sidebar-open-tab"), iconOpenInNew()),
+      menuItem(
+        "open-window",
+        getString("sidebar-open-window"),
+        iconOpenInNew(),
+      ),
+    );
+    this.toolbar.append(...formatButtons, spacer, moreButton, this.moreMenu);
 
     this.listEl = doc.createElement("div");
     this.listEl.className = "zmd-sidebar-list";
@@ -301,9 +378,7 @@ class SidebarController {
       const button = target?.closest?.("[data-action]") as HTMLElement | null;
       const action = button?.dataset.action;
       if (!action || !this.toolbar.contains(button)) return;
-      if (action === "open-tab") {
-        void this.openInTab();
-      } else if (action === "bold") {
+      if (action === "bold") {
         this.editor?.wrapSelection("**");
       } else if (action === "italic") {
         this.editor?.wrapSelection("*");
@@ -314,12 +389,31 @@ class SidebarController {
       } else if (action === "link") {
         this.editor?.wrapSelection("[", "](url)");
       } else if (action === "more") {
-        new ztoolkit.ProgressWindow(addon.data.config.addonName)
-          .createLine({ text: "更多侧栏功能规划中", type: "default" })
-          .show();
+        const opening = this.moreMenu.hidden;
+        if (opening) this.openMoreMenu();
+        else this.closeMoreMenu();
       }
-      if (action !== "open-tab" && action !== "more") this.editor?.focus();
+      if (action !== "more") this.editor?.focus();
     });
+
+    this.moreMenu.addEventListener("click", (event) => {
+      const target = event.target as Element | null;
+      const item = target?.closest?.(
+        "[data-sidebar-menu-action]",
+      ) as HTMLElement | null;
+      const action = item?.dataset.sidebarMenuAction;
+      if (!action) return;
+      this.closeMoreMenu();
+      const command =
+        action === "open-tab"
+          ? this.openInTab()
+          : action === "open-window"
+            ? this.openInWindow()
+            : null;
+      void command?.catch((error) => this.showSidebarOpenError(error));
+    });
+    doc.addEventListener("pointerdown", this.onDocumentPointerDown);
+    doc.addEventListener("keydown", this.onDocumentKeyDown);
 
     hintButton.addEventListener("click", () => {
       const item = this.itemID != null ? Zotero.Items.get(this.itemID) : null;
@@ -450,8 +544,13 @@ class SidebarController {
     if (target) void this.openEditor(target, seq);
   }
 
-  destroy(): void {
-    if (this.destroyed) return;
+  /**
+   * Tear down the controller. Returns a promise that resolves once any
+   * pending editor flush has been written to disk, so window teardown can
+   * `await` it instead of losing unsaved changes.
+   */
+  destroy(): Promise<void> {
+    if (this.destroyed) return Promise.resolve();
     this.destroyed = true;
     this.renderSeq++;
     this.cancelPendingRender();
@@ -463,14 +562,32 @@ class SidebarController {
       this.win.clearTimeout(this.autosaveTimer);
       this.autosaveTimer = null;
     }
-    if (this.editor) {
-      void this.flush().finally(() => {
-        this.editor?.destroy();
-        this.editor = null;
-      });
-    }
+    const editor = this.editor;
+    const save = this.save;
+    const unbindDocumentSync = this.unbindDocumentSync;
+    this.unbindDocumentSync = null;
     this.save = null;
+    this.win.document.removeEventListener(
+      "pointerdown",
+      this.onDocumentPointerDown,
+    );
+    this.win.document.removeEventListener("keydown", this.onDocumentKeyDown);
     this.root.remove();
+    this.moreMenu.remove();
+    return (async () => {
+      if (editor && save) {
+        try {
+          await save.request({ force: true });
+        } catch (error) {
+          ztoolkit.log("Sidebar flush on destroy failed", error);
+        } finally {
+          unbindDocumentSync?.();
+          editor.destroy();
+        }
+      } else {
+        unbindDocumentSync?.();
+      }
+    })();
   }
 
   /** Bind the section header summary setter from the pane hooks. */
@@ -540,10 +657,47 @@ class SidebarController {
     const item = this.itemID != null ? Zotero.Items.get(this.itemID) : null;
     if (!item) return;
     await this.flush();
-    const tabID = await openMarkdownTab(item, { win: this.win });
-    if (!tabID) return;
-    this.destroyEditor();
-    this.showHint(item);
+    await openMarkdownTab(item, { win: this.win });
+  }
+
+  private async openInWindow(): Promise<void> {
+    const item = this.itemID != null ? Zotero.Items.get(this.itemID) : null;
+    if (!item) return;
+    await this.flush();
+    await openMarkdownWindow(item, { opener: this.win });
+  }
+
+  private openMoreMenu(): void {
+    this.moreMenu.hidden = false;
+    this.moreButton.setAttribute("aria-expanded", "true");
+    this.moreMenu.querySelector<HTMLButtonElement>("[role=menuitem]")?.focus();
+  }
+
+  private closeMoreMenu(): void {
+    this.moreMenu.hidden = true;
+    this.moreButton.setAttribute("aria-expanded", "false");
+  }
+
+  private readonly onDocumentPointerDown = (event: Event): void => {
+    const target = event.target as Node | null;
+    if (!this.moreMenu.hidden && target && !this.toolbar.contains(target)) {
+      this.closeMoreMenu();
+    }
+  };
+
+  private readonly onDocumentKeyDown = (event: KeyboardEvent): void => {
+    if (event.key === "Escape" && !this.moreMenu.hidden) {
+      event.preventDefault();
+      this.closeMoreMenu();
+      this.moreButton.focus();
+    }
+  };
+
+  private showSidebarOpenError(error: unknown): void {
+    ztoolkit.log("Failed to open Markdown editor from sidebar", error);
+    new ztoolkit.ProgressWindow(addon.data.config.addonName)
+      .createLine({ text: getString("error-open-window"), type: "fail" })
+      .show();
   }
 
   private renderList(
@@ -561,12 +715,19 @@ class SidebarController {
       if (id === activeItemID) card.classList.add("is-active");
 
       const title = this.win.document.createElement("strong");
+      // `getDisplayTitle` may return a Promise in some builds; only use it
+      // when it is already a string, otherwise fall back to the filename.
+      const fieldTitle = String(item.getField("title") || "");
+      const display = item.getDisplayTitle?.();
+      const displayTitle =
+        display && typeof (display as { then?: unknown }).then !== "function"
+          ? String(display)
+          : "";
       title.textContent =
-        String(
-          item.getField("title") ||
-            item.getDisplayTitle() ||
-            item.attachmentFilename,
-        ) || "Markdown";
+        fieldTitle ||
+        displayTitle ||
+        String(item.attachmentFilename || "") ||
+        "Markdown";
       const meta = this.win.document.createElement("span");
       const date = item.dateModified
         ? new Date(item.dateModified).toLocaleDateString()
@@ -611,6 +772,7 @@ class SidebarController {
       this.editor?.setReadOnly?.(!this.editable);
       this.showEditor();
       this.updateSummary();
+      void this.refreshFromDocumentSync();
       return;
     }
 
@@ -624,13 +786,6 @@ class SidebarController {
     }
     if (seq !== this.renderSeq || this.destroyed) return;
 
-    // A main-window tab already owns this document — don't create a second
-    // editor; offer to switch to the tab instead.
-    if (sessionRegistry.find(this.win, item.id)) {
-      this.showHint(item);
-      return;
-    }
-
     const path = (await item.getFilePathAsync()) || null;
     if (seq !== this.renderSeq || this.destroyed) return;
     if (!path) {
@@ -641,6 +796,8 @@ class SidebarController {
     if (seq !== this.renderSeq || this.destroyed) return;
 
     this.itemID = item.id;
+    const sourceID = `sidebar:${this.controllerID}:${item.id}`;
+    this.documentSyncSourceID = sourceID;
     this.showEditor();
     if (!this.editorHost.isConnected) {
       // The section body was detached between render and editor creation —
@@ -653,13 +810,14 @@ class SidebarController {
         this.root.parentElement.appendChild(this.root);
     }
 
-    this.editor = createMarkdownEditor(this.editorHost, {
+    const editor = createMarkdownEditor(this.editorHost, {
       channel: `pane-${item.id}`,
       surface: "sidebar",
       doc: content,
       readOnly: !this.editable,
       onChange: () => {
         this.save?.markChanged();
+        documentSyncRegistry.markEdited(sourceID);
         this.scheduleAutosave();
       },
       onSave: () => this.requestSave(true),
@@ -673,20 +831,25 @@ class SidebarController {
         void this.insertImage(new Uint8Array(bytes), mimeType);
       },
     });
-    this.editor.setMode("live");
-    this.save = new SaveCoordinator({
+    this.editor = editor;
+    editor.setMode("live");
+    const save: SaveCoordinator = new SaveCoordinator({
       getSnapshot: async () => ({
-        rev: this.save?.currentRev ?? 0,
-        value: (await this.editor?.requestSnapshot()) ?? "",
+        rev: save.currentRev,
+        value: await editor.requestSnapshot(),
       }),
-      write: async (value) => {
+      write: async (value, request) => {
         await persistMarkdownContent(item, value, {
+          cleanupImages: request.cleanupImages,
           syncTitle: true,
           syncFile: true,
         });
+        documentSyncRegistry.markSaved(sourceID);
       },
       onStateChange: () => this.updateSummary(),
     });
+    this.save = save;
+    this.bindDocumentSync(sourceID, item, path, editor, save);
     this.updateSummary();
     void this.refreshImages(item, content);
   }
@@ -696,11 +859,102 @@ class SidebarController {
       this.win.clearTimeout(this.autosaveTimer);
       this.autosaveTimer = null;
     }
+    this.unbindDocumentSync?.();
+    this.unbindDocumentSync = null;
+    this.documentSyncSourceID = null;
+    this.documentSyncRefresh = null;
     this.editor?.destroy();
     this.editor = null;
     this.save = null;
     this.itemID = null;
     this.editorHost.hidden = true;
+  }
+
+  private bindDocumentSync(
+    sourceID: string,
+    item: Zotero.Item,
+    path: string,
+    editor: MarkdownEditorHandle,
+    save: SaveCoordinator,
+  ): void {
+    this.unbindDocumentSync?.();
+    const unregister = documentSyncRegistry.register({
+      sourceID,
+      itemID: item.id,
+      hasLocalWork: () => save.dirty || save.writing,
+      flush: async () => {
+        await save.request({ force: true });
+      },
+      getCurrentValue: () => editor.getValue(),
+      readPersisted: () => readFileText(path),
+      applyPersisted: (value) => {
+        if (
+          this.destroyed ||
+          this.itemID !== item.id ||
+          this.editor !== editor ||
+          this.save !== save ||
+          save.dirty ||
+          save.writing ||
+          editor.getValue() === value
+        ) {
+          return;
+        }
+        editor.setValue(value);
+        save.adoptPersistedSnapshot();
+        this.updateSummary();
+        void this.refreshImages(item, value);
+      },
+    });
+
+    const onFocus = () => {
+      void this.refreshFromDocumentSync();
+    };
+    this.editorHost.addEventListener("focusin", onFocus);
+    this.win.addEventListener("focus", onFocus);
+    this.unbindDocumentSync = () => {
+      this.editorHost.removeEventListener("focusin", onFocus);
+      this.win.removeEventListener("focus", onFocus);
+      unregister();
+      if (this.documentSyncSourceID === sourceID) {
+        this.documentSyncSourceID = null;
+      }
+    };
+  }
+
+  private refreshFromDocumentSync(): Promise<void> {
+    const sourceID = this.documentSyncSourceID;
+    if (
+      this.destroyed ||
+      !sourceID ||
+      !this.editor ||
+      this.editorHost.hidden ||
+      !this.root.isConnected ||
+      this.focusSuppressed
+    ) {
+      return Promise.resolve();
+    }
+    if (this.documentSyncRefresh) return this.documentSyncRefresh;
+
+    const refresh = documentSyncRegistry
+      .refreshOnFocus(sourceID)
+      .then((result) => {
+        if (result === "blocked-peer-dirty") {
+          ztoolkit.log("Sidebar refresh blocked by unsaved peer", {
+            itemID: this.itemID,
+            sourceID,
+          });
+        }
+      })
+      .catch((error) => {
+        ztoolkit.log("Sidebar focus refresh failed", error);
+      })
+      .finally(() => {
+        if (this.documentSyncRefresh === refresh) {
+          this.documentSyncRefresh = null;
+        }
+      });
+    this.documentSyncRefresh = refresh;
+    return refresh;
   }
 
   private scheduleAutosave(): void {
@@ -762,15 +1016,24 @@ class SidebarController {
     bytes: Uint8Array,
     mimeType: string,
   ): Promise<void> {
+    const seq = this.renderSeq;
     const itemID = this.itemID;
     if (itemID == null) return;
     try {
       const item = Zotero.Items.get(itemID);
       if (!item) throw new Error(getString("sidebar-attachment-gone"));
       const reference = await writeImageAsset(item, bytes, mimeType);
+      // The user may have switched items while the asset was being written;
+      // never insert into a document that is no longer the one we saved to.
+      if (seq !== this.renderSeq || this.destroyed) return;
       this.editor?.insertText(`![](${reference})`, 2, 2);
       const asset = await resolveImageAssetEntry(item, reference);
-      this.editor?.setImageAssets({ [reference]: asset } as ImageAssetMap);
+      if (seq !== this.renderSeq || this.destroyed) return;
+      // Single-asset push: merge so already-loaded images stay resolved.
+      this.editor?.setImageAssets(
+        { [reference]: asset } as ImageAssetMap,
+        false,
+      );
     } catch (error) {
       ztoolkit.log("Sidebar image insert failed", error);
     }

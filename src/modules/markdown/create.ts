@@ -1,8 +1,9 @@
 import { getPref } from "../../utils/prefs";
 import { resolveMarkdownCollectionID } from "./create-target";
-import { defaultMarkdownFilename } from "./detect";
+import { defaultMarkdownFilename, markdownDocumentTitle } from "./detect";
 import { buildNoteWithFrontmatter } from "./frontmatter";
 import { openMarkdownAttachment } from "./open";
+import { createMarkdownImportPaths } from "./storage-filename";
 
 /**
  * Create a stored .md attachment under a regular item (or top-level), then open it.
@@ -41,27 +42,34 @@ export async function createMarkdownAttachment(
     }
   }
 
-  const titleBase = parent
-    ? parent.getField("title") || parent.getDisplayTitle()
-    : "Note";
+  // `getDisplayTitle` may return a Promise in some builds; only use it when
+  // it is already a string (it would otherwise end up in the filename).
+  const fieldTitle = parent ? String(parent.getField("title") || "") : "";
+  const display = parent?.getDisplayTitle?.();
+  const displayTitle =
+    display && typeof (display as { then?: unknown }).then !== "function"
+      ? String(display)
+      : "";
+  const titleBase = parent ? fieldTitle || displayTitle || "Note" : "Note";
   const filename = defaultMarkdownFilename(String(titleBase));
+  const documentTitle = markdownDocumentTitle(filename);
 
   const useFrontmatter = getPref("frontmatter") !== false;
   const content =
     initialContent ??
     (useFrontmatter
       ? buildNoteWithFrontmatter({
-          title: String(titleBase),
+          title: documentTitle,
           parent: parent || null,
         })
-      : buildPlainContent(String(titleBase), parent));
+      : buildPlainContent(documentTitle, parent));
 
-  const tmpDir = Zotero.getTempDirectory().path;
-  const tmpPath = PathUtils.join(
-    tmpDir,
-    `zotero-markdown-${Date.now()}-${filename}`,
+  const { directory: tmpDirectory, file: tmpPath } = createMarkdownImportPaths(
+    Zotero.getTempDirectory().path,
+    filename,
   );
 
+  await IOUtils.makeDirectory(tmpDirectory, { ignoreExisting: true });
   await Zotero.File.putContentsAsync(tmpPath, content);
 
   try {
@@ -103,6 +111,10 @@ export async function createMarkdownAttachment(
       attachment.attachmentContentType = "text/markdown";
       await attachment.saveTx({ skipSelect: true });
     }
+    if (attachment.getField("title") !== filename) {
+      attachment.setField("title", filename);
+      await attachment.saveTx({ skipSelect: true });
+    }
 
     // Select so the item is visible in the library / item list
     if (!silent) {
@@ -133,8 +145,8 @@ export async function createMarkdownAttachment(
     return null;
   } finally {
     try {
-      if (await IOUtils.exists(tmpPath)) {
-        await IOUtils.remove(tmpPath);
+      if (await IOUtils.exists(tmpDirectory)) {
+        await IOUtils.remove(tmpDirectory, { recursive: true });
       }
     } catch {
       // ignore cleanup errors

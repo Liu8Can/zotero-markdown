@@ -1,10 +1,10 @@
-# Zotero Markdown
+# Bamboo 竹子
 
 [![Zotero compatibility](https://img.shields.io/badge/Zotero-9%2F10-green?style=flat-square&logo=zotero&logoColor=CC2936)](https://www.zotero.org)
-[![version](https://img.shields.io/badge/version-0.1.3-blue?style=flat-square)](https://github.com/l0o0/zotero-markdown/releases)
+[![version](https://img.shields.io/badge/version-0.1.7-blue?style=flat-square)](https://github.com/l0o0/bamboo/releases)
 [![license](https://img.shields.io/badge/license-AGPL--3.0-orange?style=flat-square)](../LICENSE)
 
-**让 Zotero 原生支持 Markdown。** 把 `.md` 文件当作一等公民附件——在 Zotero 内打开、编辑、预览、创建。
+**Bamboo 竹子让 Zotero 原生支持 Markdown。** 把 `.md` 文件当作一等公民附件——在 Zotero 内打开、编辑、预览、创建。
 
 [English](../README.md) | [简体中文](README-zhCN.md)
 
@@ -14,7 +14,7 @@
 
 Zotero 擅长文献收集与组织。在 AI 时代，**纯 Markdown 文件**才是知识工具之间的通用货币（Obsidian、大模型、静态站点、Git）。
 
-[Better Notes](https://github.com/windingwind/zotero-better-notes) 大幅增强了 Zotero 自带的 **Note**，但那仍然是 Zotero 笔记，不是磁盘上的原生 `.md` 文件。**Zotero Markdown** 补上这块短板：与 Better Notes **互补**、不触碰 Note，让 Markdown 文件成为 Obsidian 与 AI 工作流里直接可用的纯文本。
+[Better Notes](https://github.com/windingwind/zotero-better-notes) 大幅增强了 Zotero 自带的 **Note**，但那仍然是 Zotero 笔记，不是磁盘上的原生 `.md` 文件。**Bamboo 竹子**补上这块短板：与 Better Notes **互补**、不触碰 Note，让 Markdown 文件成为 Obsidian 与 AI 工作流里直接可用的纯文本。
 
 ---
 
@@ -27,6 +27,8 @@ Zotero 擅长文献收集与组织。在 AI 时代，**纯 Markdown 文件**才�
 - **新建 Markdown…**：条目右键菜单（默认 Stored 附件）
 - 同时支持 **Stored** 与 **Linked** 附件
 - 偏好设置中可关闭打开拦截
+- 烤肉串菜单提供文档信息、安全重命名、打开所在文件夹和插件设置
+- 可将 Markdown 外链图片导入当前附件的 `assets/` 目录，支持离线使用
 
 ### 规划中
 
@@ -40,14 +42,14 @@ Zotero 擅长文献收集与组织。在 AI 时代，**纯 Markdown 文件**才�
 
 ## 安装
 
-从 [Releases](https://github.com/l0o0/zotero-markdown/releases) 下载最新 `.xpi`，在 Zotero 中：**工具 → 插件 → 齿轮 → 从文件安装插件…**，如有提示重启 Zotero。
+从 [Releases](https://github.com/l0o0/bamboo/releases) 下载最新的 `bamboo-v{version}.xpi`，在 Zotero 中：**工具 → 插件 → 齿轮 → 从文件安装插件…**，如有提示重启 Zotero。
 
 ### 本地构建
 
 ```bash
 pnpm install
 pnpm run build
-# 产物：.scaffold/build/zotero-markdown.xpi
+# 产物：.scaffold/build/bamboo-v{version}.xpi
 ```
 
 ---
@@ -60,6 +62,10 @@ pnpm run build
 3. 点 **Preview** 预览，点 **Edit** 回到源码。
 4. 之后双击任意 `.md` 附件即可再次打开。
 5. 或在 `.md` 附件上右键 → **用 Markdown 编辑器打开**。
+
+点击 Tab 顶部的烤肉串菜单，可以查看文档元数据、重命名、打开所在文件夹，
+以及修改 Markdown 专属设置。**导入外链图片**会下载 `http(s)` 图片到当前
+附件的 `assets/` 目录，并把 Markdown 引用改为本地路径，文档离线时也能正常显示。
 
 也可以把已有 `.md` 拖进 Zotero（或添加链接附件），双击同样由本插件打开。
 
@@ -102,7 +108,7 @@ pnpm start          # 构建并启动 Zotero，支持热重载
 
 ## 设置
 
-**编辑 → 设置 → Zotero Markdown**
+**编辑 → 设置 → Bamboo 竹子**
 
 - **使用 Markdown 编辑器打开 .md 附件** — 关闭后，`.md` 恢复为系统默认程序打开
 
@@ -110,10 +116,10 @@ pnpm start          # 构建并启动 Zotero，支持热重载
 
 ## 供其他插件调用的 API
 
-Zotero Markdown 在 `Zotero.ZoteroMarkdown.api.markdown` 暴露进程内 API，供其他插件 / MCP 桥接层在 Zotero 内创建与编辑 `.md` 文档。所有方法均为异步、JSON 友好，失败时抛出 `MarkdownApiError`（`error.code` 稳定不变）。
+Bamboo 竹子在 `Zotero.Bamboo.api.markdown` 暴露进程内 API，供其他插件 / MCP 桥接层在 Zotero 内创建与编辑 `.md` 文档。所有方法均为异步、JSON 友好，失败时抛出 `MarkdownApiError`（`error.code` 稳定不变）。
 
 ```js
-const md = Zotero.ZoteroMarkdown.api.markdown;
+const md = Zotero.Bamboo.api.markdown;
 
 // 列出用户文库中的 markdown 附件
 const docs = await md.list({ q: "note" });
@@ -152,7 +158,7 @@ await md.closeTab(tabID);
 - 所有写入都走与编辑器相同的持久化路径（写文件、图片资源清理、标题同步、Zotero 文件同步标记）。
 - `update` 在编辑器 Tab 存在未保存修改时返回 `WRITE_CONFLICT`——传 `force: true` 可覆盖。
 - `rename` 会重命名底层文件；对 linked 附件会直接重命名磁盘上的文件。
-- API 版本号：`Zotero.ZoteroMarkdown.api.version`（当前 `2`）。
+- API 版本号：`Zotero.Bamboo.api.version`（当前 `2`）。
 
 ---
 
